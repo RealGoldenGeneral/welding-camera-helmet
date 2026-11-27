@@ -1,0 +1,38 @@
+import numpy as np
+
+from welding_camera_helmet_ros.overlay import (AMBER, GREY, RED, WeldData,
+                                               draw_overlay, weld_state)
+
+
+def _data(now, current=None, connected=True, fault=False, ready=True):
+    d = WeldData()
+    d.set('connected', connected, now)
+    d.set('fault', fault, now)
+    d.set('ready', ready, now)
+    if current is not None:
+        d.set('current', current, now)
+        d.set('voltage', 24.5, now)
+        d.set('wfs', 300, now)
+    return d
+
+
+def test_states():
+    now = 100.0
+    assert weld_state(_data(now, 200.0), now, 1.5, 15.0)[0] == 'ARC ON'
+    assert weld_state(_data(now, 0.0), now, 1.5, 15.0)[0] == 'READY'
+    assert weld_state(_data(now, 200.0, fault=True), now, 1.5, 15.0)[1] == RED
+    assert weld_state(_data(now, 200.0, connected=False), now, 1.5, 15.0)[1] == GREY
+    # stale feedback is not reported as an arc
+    assert weld_state(_data(now, 200.0), now + 5, 1.5, 15.0)[0] == 'NO DATA'
+    assert AMBER != GREY
+
+
+def test_draw_sizes_and_gray():
+    now = 10.0
+    for shape in [(1080, 1920, 3), (480, 640, 3), (720, 1280)]:
+        img = np.full(shape, 255, np.uint8)
+        out = draw_overlay(img, _data(now, 180.0), now=now)
+        assert out.shape[:2] == shape[:2] and out.ndim == 3
+        # bottom bar darkened, top untouched
+        assert out[-2, shape[1] // 2].mean() < 200
+        assert out[0, 0].mean() == 255

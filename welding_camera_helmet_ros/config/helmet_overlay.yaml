@@ -1,0 +1,21 @@
+helmet_overlay:
+  ros__parameters:
+    video_source: camera          # camera | topic
+    camera_device: /dev/video0    # path or index (camera mode)
+    width: 1920
+    height: 1080
+    fps: 30.0
+    image_topic: /weld/image_raw  # topic mode
+    powerwave_ns: /powerwave
+    overlay_topic: /helmet/image_overlay
+    raw_topic: /helmet/image_raw
+    publish_overlay: true
+    publish_raw: true
+    stale_timeout_s: 1.5
+    arc_threshold_a: 15.0
+    wfs_units: ipm
+    bar_alpha: 0.65
+    headless: false
+    fullscreen: false
+    display_rate_hz: 30.0
+    flip: ''                      # '', h, v, hv

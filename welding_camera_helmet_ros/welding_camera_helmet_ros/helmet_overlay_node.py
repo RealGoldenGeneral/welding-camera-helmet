@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Welding camera helmet: live video with PowerWave weld-data overlay.
+
+Video source (param ``video_source``):
+  camera  – open a local V4L2 camera directly (``camera_device``) and also
+            publish the raw frames on ``raw_topic``
+  topic   – subscribe to an existing sensor_msgs/Image (``image_topic``),
+            e.g. /weld/image_raw from weld_vision
+
+Subscribes (prefix = ``powerwave_ns``, default /powerwave):
+  <ns>/feedback/current   std_msgs/Float32   arc current [A]
+  <ns>/feedback/voltage   std_msgs/Float32   arc voltage [V]
+  <ns>/feedback/wfs       std_msgs/Float32   actual wire feed speed [ipm]
+  <ns>/feedback/ready     std_msgs/Bool
+  <ns>/feedback/fault     std_msgs/Bool
+  <ns>/connected          std_msgs/Bool      (transient-local)
+
+Publishes:
+  ``overlay_topic`` (default /helmet/image_overlay)  sensor_msgs/Image, bgr8
+  ``raw_topic``     (default /helmet/image_raw)      sensor_msgs/Image, bgr8
+                                                     (camera mode only)
+
+Window keys: F11 / f toggle fullscreen, Esc / q quit.
+Set ``headless:=true`` to run without a window (publish only).
+"""
+
+import signal
+import sys
+import threading
+import time
+
+import cv2
+import numpy as np
+import rclpy
+from cv_bridge import CvBridge
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import (DurabilityPolicy, QoSProfile, ReliabilityPolicy,
+                       qos_profile_sensor_data)
+from sensor_msgs.msg import Image
+from std_msgs.msg import Bool, Float32
+
+from welding_camera_helmet_ros.overlay import WeldData, draw_overlay
+
+
+class CameraThread(threading.Thread):
+    """Grabs frames from a local camera, keeping only the newest."""
+
+    def __init__(self, device, width, height, fps, on_frame, logger):
+        super().__init__(daemon=True)
+        self._device = int(device) if str(device).isdigit() else str(device)
+        self._size = (width, height)
+        self._fps = fps
+        self._on_frame = on_frame
+        self._log = logger
+        self._running = True
+
+    def _open(self):
+        cap = cv2.VideoCapture(self._device, cv2.CAP_V4L2)
+        if not cap.isOpened():
+            cap = cv2.VideoCapture(self._device)
+        if not cap.isOpened():
+            return None
+        # MJPG is needed by most UVC cameras to reach 1080p at full rate.
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._size[0])
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._size[1])
+        if self._fps > 0:
+            cap.set(cv2.CAP_PROP_FPS, self._fps)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self._log.info(
+            f'camera {self._device} opened at '
+            f'{int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x'
+            f'{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))} '
+            f'@ {cap.get(cv2.CAP_PROP_FPS):.0f} fps')
+        return cap
+
+    def run(self):
+        cap = None
+        while self._running:
+            if cap is None:
+                cap = self._open()
+                if cap is None:
+                    self._log.warn(f'cannot open camera {self._device}, retrying',
+                                   throttle_duration_sec=5.0)
+                    time.sleep(1.0)
+                    continue
+            ok, frame = cap.read()
+            if not ok:
+                self._log.warn('camera read failed, reopening')
+                cap.release()
+                cap = None
+                time.sleep(0.5)
+                continue
+            self._on_frame(frame)
+        if cap is not None:
+            cap.release()
+
+    def stop(self):
+        self._running = False
+
+
+class HelmetOverlayNode(Node):
+
+    def __init__(self):
+        super().__init__('helmet_overlay')
+        p = self.declare_parameter
+        p('video_source', 'camera')            # 'camera' | 'topic'
+        p('camera_device', '/dev/video0')
+        p('width', 1920)
+        p('height', 1080)
+        p('fps', 30.0)
+        p('image_topic', '/weld/image_raw')
+        p('powerwave_ns', '/powerwave')
+        p('overlay_topic', '/helmet/image_overlay')
+        p('raw_topic', '/helmet/image_raw')
+        p('publish_overlay', True)
+        p('publish_raw', True)
+        p('stale_timeout_s', 1.5)             # show '--' if feedback older
+        p('arc_threshold_a', 15.0)            # current above this = ARC ON
+        p('wfs_units', 'ipm')
+        p('bar_alpha', 0.65)
+        p('headless', False)
+        p('fullscreen', False)
+        p('display_rate_hz', 30.0)
+        p('flip', '')                         # '', 'h', 'v', 'hv'
+        g = lambda n: self.get_parameter(n).value  # noqa: E731
+
+        self.weld = WeldData()
+        self.bridge = CvBridge()
+        self._frame = None
+        self._frame_stamp = None
+        self._frame_seq = 0
+        self._rendered_seq = -1
+        self._lock = threading.Lock()
+
+        self.stale_timeout = float(g('stale_timeout_s'))
+        self.arc_threshold = float(g('arc_threshold_a'))
+        self.wfs_units = str(g('wfs_units'))
+        self.bar_alpha = float(g('bar_alpha'))
+        self.flip = str(g('flip')).lower()
+
+        ns = str(g('powerwave_ns')).rstrip('/')
+        for name in ('current', 'voltage', 'wfs'):
+            self.create_subscription(
+                Float32, f'{ns}/feedback/{name}',
+                lambda m, n=name: self.weld.set(n, m.data), 10)
+        for name in ('ready', 'fault'):
+            self.create_subscription(
+                Bool, f'{ns}/feedback/{name}',
+                lambda m, n=name: self.weld.set(n, m.data), 10)
+        latched = QoSProfile(depth=1,
+                             durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+        self.create_subscription(Bool, f'{ns}/connected',
+                                 lambda m: self.weld.set('connected', m.data),
+                                 latched)
+
+        self.pub_overlay = (self.create_publisher(Image, g('overlay_topic'), 2)
+                            if g('publish_overlay') else None)
+        self.pub_raw = None
+
+        self.source = str(g('video_source')).lower()
+        self.camera = None
+        if self.source == 'topic':
+            self.create_subscription(Image, g('image_topic'), self._on_image,
+                                     qos_profile_sensor_data)
+            self.get_logger().info(f'video from topic {g("image_topic")}')
+        elif self.source == 'camera':
+            if g('publish_raw'):
+                self.pub_raw = self.create_publisher(Image, g('raw_topic'), 2)
+            self.camera = CameraThread(g('camera_device'), int(g('width')),
+                                       int(g('height')), float(g('fps')),
+                                       self._on_camera_frame, self.get_logger())
+            self.camera.start()
+        else:
+            raise ValueError(f"video_source must be 'camera' or 'topic', "
+                             f"got '{self.source}'")
+
+        self.get_logger().info(f'weld data from {ns}/feedback/*')
+
+    # ---------------------------------------------------------------- input
+    def _store(self, frame, stamp):
+        with self._lock:
+            self._frame = frame
+            self._frame_stamp = stamp
+            self._frame_seq += 1
+
+    def _on_camera_frame(self, frame):
+        stamp = self.get_clock().now().to_msg()
+        if self.pub_raw is not None:
+            msg = self.bridge.cv2_to_imgmsg(frame, 'bgr8')
+            msg.header.stamp = stamp
+            msg.header.frame_id = 'helmet_camera'
+            self.pub_raw.publish(msg)
+        self._store(frame, stamp)
+
+    def _on_image(self, msg: Image):
+        try:
+            frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
+        except Exception:  # e.g. mono16 / 32FC1 — normalise to 8-bit
+            raw = self.bridge.imgmsg_to_cv2(msg, 'passthrough')
+            frame = cv2.normalize(raw, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+        self._store(frame, msg.header.stamp)
+
+    # --------------------------------------------------------------- output
+    def render(self):
+        """Overlay the newest frame; returns BGR image or None if no new frame."""
+        with self._lock:
+            if self._frame is None or self._frame_seq == self._rendered_seq:
+                return None
+            frame = self._frame.copy()
+            stamp = self._frame_stamp
+            self._rendered_seq = self._frame_seq
+        if self.flip:
+            code = {'h': 1, 'v': 0, 'hv': -1, 'vh': -1}.get(self.flip)
+            if code is not None:
+                frame = cv2.flip(frame, code)
+        frame = draw_overlay(frame, self.weld.snapshot(),
+                             timeout=self.stale_timeout,
+                             arc_threshold_a=self.arc_threshold,
+                             wfs_units=self.wfs_units,
+                             bar_alpha=self.bar_alpha)
+        if self.pub_overlay is not None:
+            msg = self.bridge.cv2_to_imgmsg(frame, 'bgr8')
+            msg.header.stamp = stamp
+            msg.header.frame_id = 'helmet_camera'
+            self.pub_overlay.publish(msg)
+        return frame
+
+    def shutdown(self):
+        if self.camera is not None:
+            self.camera.stop()
+            self.camera.join(timeout=2.0)
+
+
+def _run_window(node: HelmetOverlayNode):
+    from PyQt5.QtCore import Qt, QTimer
+    from PyQt5.QtGui import QImage, QPixmap
+    from PyQt5.QtWidgets import QApplication, QLabel
+
+    class Window(QLabel):
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle('Welding Camera Helmet')
+            self.setAlignment(Qt.AlignCenter)
+            self.setStyleSheet('background-color: black; color: grey;')
+            self.setMinimumSize(320, 180)
+            self.setText('waiting for video…')
+            self._last = None
+
+        def show_frame(self, frame):
+            self._last = frame
+            self._paint()
+
+        def _paint(self):
+            if self._last is None:
+                return
+            rgb = cv2.cvtColor(self._last, cv2.COLOR_BGR2RGB)
+            h, w = rgb.shape[:2]
+            img = QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888)
+            self.setPixmap(QPixmap.fromImage(img).scaled(
+                self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+        def resizeEvent(self, e):
+            self._paint()
+            super().resizeEvent(e)
+
+        def keyPressEvent(self, e):
+            if e.key() in (Qt.Key_F11, Qt.Key_F):
+                self.showNormal() if self.isFullScreen() else self.showFullScreen()
+            elif e.key() in (Qt.Key_Escape, Qt.Key_Q):
+                self.close()
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = Window()
+    win.resize(1280, 720)
+    if node.get_parameter('fullscreen').value:
+        win.showFullScreen()
+    else:
+        win.show()
+
+    def tick():
+        frame = node.render()
+        if frame is not None:
+            win.show_frame(frame)
+
+    rate = max(1.0, float(node.get_parameter('display_rate_hz').value))
+    timer = QTimer()
+    timer.timeout.connect(tick)
+    timer.start(int(1000 / rate))
+    # Let Python handle Ctrl-C while Qt's loop runs.
+    signal.signal(signal.SIGINT, lambda *_: app.quit())
+    app.lastWindowClosed.connect(app.quit)
+    app.exec_()
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = HelmetOverlayNode()
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(node)
+    try:
+        if node.get_parameter('headless').value:
+            rate = max(1.0, float(node.get_parameter('display_rate_hz').value))
+            node.create_timer(1.0 / rate, node.render)
+            executor.spin()
+        else:
+            spin = threading.Thread(target=executor.spin, daemon=True)
+            spin.start()
+            _run_window(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.shutdown()
+        executor.shutdown()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
