@@ -7,6 +7,7 @@ helmet_overlay:
     fps: 30.0
     image_topic: /weld/image_raw  # topic mode
     powerwave_ns: /powerwave
+    pc_weld_status_topic: /pc_weld/status   # '' to disable
     overlay_topic: /helmet/image_overlay
     raw_topic: /helmet/image_raw
     publish_overlay: true
@@ -17,5 +18,6 @@ helmet_overlay:
     bar_alpha: 0.65
     headless: false
     fullscreen: false
+    screen: ''                    # monitor, e.g. DP-1-1 (XREAL glasses)
     display_rate_hz: 30.0
     flip: ''                      # '', h, v, hv

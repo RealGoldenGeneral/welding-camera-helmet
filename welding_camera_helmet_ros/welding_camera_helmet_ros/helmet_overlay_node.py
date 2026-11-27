@@ -14,6 +14,8 @@ Subscribes (prefix = ``powerwave_ns``, default /powerwave):
   <ns>/feedback/ready     std_msgs/Bool
   <ns>/feedback/fault     std_msgs/Bool
   <ns>/connected          std_msgs/Bool      (transient-local)
+  /pc_weld/status         std_msgs/String    JSON from the PC weld cell
+                                             (meters while welding, arc, state)
 
 Publishes:
   ``overlay_topic`` (default /helmet/image_overlay)  sensor_msgs/Image, bgr8
@@ -24,6 +26,7 @@ Window keys: F11 / f toggle fullscreen, Esc / q quit.
 Set ``headless:=true`` to run without a window (publish only).
 """
 
+import json
 import signal
 import sys
 import threading
@@ -38,7 +41,7 @@ from rclpy.node import Node
 from rclpy.qos import (DurabilityPolicy, QoSProfile, ReliabilityPolicy,
                        qos_profile_sensor_data)
 from sensor_msgs.msg import Image
-from std_msgs.msg import Bool, Float32
+from std_msgs.msg import Bool, Float32, String
 
 from welding_camera_helmet_ros.overlay import WeldData, draw_overlay
 
@@ -112,6 +115,7 @@ class HelmetOverlayNode(Node):
         p('fps', 30.0)
         p('image_topic', '/weld/image_raw')
         p('powerwave_ns', '/powerwave')
+        p('pc_weld_status_topic', '/pc_weld/status')   # '' to disable
         p('overlay_topic', '/helmet/image_overlay')
         p('raw_topic', '/helmet/image_raw')
         p('publish_overlay', True)
@@ -122,6 +126,7 @@ class HelmetOverlayNode(Node):
         p('bar_alpha', 0.65)
         p('headless', False)
         p('fullscreen', False)
+        p('screen', '')                      # monitor name (DP-1-1) or index
         p('display_rate_hz', 30.0)
         p('flip', '')                         # '', 'h', 'v', 'hv'
         g = lambda n: self.get_parameter(n).value  # noqa: E731
@@ -156,6 +161,15 @@ class HelmetOverlayNode(Node):
                                  lambda m: self.weld.set('connected', m.data),
                                  latched)
 
+        # The PC weld cell (weld_voice_agent pc_weld) talks ArcLink itself and
+        # does not run powerwave_ros: take the meters from its status instead.
+        pc_topic = str(g('pc_weld_status_topic'))
+        if pc_topic:
+            self.create_subscription(
+                String, pc_topic, self._on_pc_weld,
+                QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                           reliability=ReliabilityPolicy.RELIABLE))
+
         self.pub_overlay = (self.create_publisher(Image, g('overlay_topic'), 2)
                             if g('publish_overlay') else None)
         self.pub_raw = None
@@ -180,6 +194,30 @@ class HelmetOverlayNode(Node):
         self.get_logger().info(f'weld data from {ns}/feedback/*')
 
     # ---------------------------------------------------------------- input
+    def _on_pc_weld(self, msg: String):
+        """/pc_weld/status JSON: meters_raw is WC 514/515 in 0.1 A / 0.1 V and
+        WD 514 in ipm; it only updates during a weld, so it is used only then
+        (otherwise the readings go stale and show '--')."""
+        try:
+            st = json.loads(msg.data)
+        except ValueError:
+            return
+        state = st.get('state')
+        w = self.weld
+        w.set('connected', st.get('mapped'))
+        w.set('fault', state == 'fault')
+        w.set('ready', state == 'idle' and bool(st.get('mapped')))
+        arc = st.get('arc')
+        w.set('arc', None if arc is None else arc == 3)    # 3 = ARC, 1 OCV, 2 short
+        if state == 'weld':
+            m = st.get('meters_raw') or {}
+            if m.get('current') is not None:
+                w.set('current', m['current'] / 10.0)
+            if m.get('voltage') is not None:
+                w.set('voltage', m['voltage'] / 10.0)
+            if m.get('wfs') is not None:
+                w.set('wfs', m['wfs'])
+
     def _store(self, frame, stamp):
         with self._lock:
             self._frame = frame
@@ -275,6 +313,22 @@ def _run_window(node: HelmetOverlayNode):
     app = QApplication.instance() or QApplication(sys.argv)
     win = Window()
     win.resize(1280, 720)
+    # Put the window on a chosen monitor (e.g. the XREAL glasses, DP-1-1):
+    # 'screen' is an X output name or an index into QApplication.screens().
+    want = str(node.get_parameter('screen').value).strip()
+    if want:
+        screens = app.screens()
+        scr = next((s for s in screens if s.name() == want), None)
+        if scr is None and want.isdigit() and int(want) < len(screens):
+            scr = screens[int(want)]
+        if scr is None:
+            node.get_logger().warn(f"screen '{want}' not found; have "
+                                   f"{[s.name() for s in screens]}")
+        else:
+            win.setGeometry(scr.geometry())
+            win.move(scr.geometry().topLeft())
+            node.get_logger().info(f'window on screen {scr.name()} '
+                                   f'{scr.geometry().width()}x{scr.geometry().height()}')
     if node.get_parameter('fullscreen').value:
         win.showFullScreen()
     else:

@@ -36,3 +36,14 @@ def test_draw_sizes_and_gray():
         # bottom bar darkened, top untouched
         assert out[-2, shape[1] // 2].mean() < 200
         assert out[0, 0].mean() == 255
+
+
+def test_explicit_arc_flag():
+    now = 5.0
+    d = _data(now, 0.0)
+    d.set('arc', True, now)
+    assert weld_state(d, now, 1.5, 15.0)[0] == 'ARC ON'
+    d.set('arc', False, now)
+    assert weld_state(d, now, 1.5, 15.0)[0] == 'READY'
+    d.set('arc', None, now)
+    assert d.arc is None

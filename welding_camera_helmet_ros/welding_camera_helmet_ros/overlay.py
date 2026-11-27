@@ -46,13 +46,17 @@ class WeldData:
     connected: Optional[bool] = None
     ready: Optional[bool] = None
     fault: Optional[bool] = None
+    arc: Optional[bool] = None          # explicit arc flag (pc_weld); None = infer from current
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def set(self, name: str, value, now: Optional[float] = None):
         now = time.monotonic() if now is None else now
         with self._lock:
             attr = getattr(self, name)
-            if isinstance(attr, Reading):
+            if value is None:
+                if not isinstance(attr, Reading):
+                    setattr(self, name, None)
+            elif isinstance(attr, Reading):
                 attr.value = float(value)
                 attr.stamp = now
             else:
@@ -64,7 +68,8 @@ class WeldData:
                 current=Reading(self.current.value, self.current.stamp),
                 voltage=Reading(self.voltage.value, self.voltage.stamp),
                 wfs=Reading(self.wfs.value, self.wfs.stamp),
-                connected=self.connected, ready=self.ready, fault=self.fault)
+                connected=self.connected, ready=self.ready, fault=self.fault,
+                arc=self.arc)
 
 
 def weld_state(d: WeldData, now: float, timeout: float,
@@ -74,6 +79,10 @@ def weld_state(d: WeldData, now: float, timeout: float,
         return 'OFFLINE', GREY
     if d.fault:
         return 'FAULT', RED
+    if d.arc is not None:
+        if d.arc:
+            return 'ARC ON', AMBER
+        return ('READY', GREEN) if d.ready else ('IDLE', BLUE)
     if d.current.fresh(now, timeout) and d.current.value >= arc_threshold_a:
         return 'ARC ON', AMBER
     if not d.current.fresh(now, timeout):

@@ -4,6 +4,7 @@
   ros2 launch welding_camera_helmet_ros helmet_overlay.launch.py camera_device:=/dev/video2 fullscreen:=true
   ros2 launch welding_camera_helmet_ros helmet_overlay.launch.py video_source:=topic image_topic:=/weld/image_raw
   ros2 launch welding_camera_helmet_ros helmet_overlay.launch.py with_powerwave:=true
+  ros2 launch welding_camera_helmet_ros helmet_overlay.launch.py video_source:=topic screen:=DP-1-1 fullscreen:=true record:=true
 """
 import os
 
@@ -27,8 +28,14 @@ def generate_launch_description():
         'fullscreen': 'false',
         'headless': 'false',
         'flip': '',
+        'screen': '',
+        'powerwave_ns': '/powerwave',
+        'pc_weld_status_topic': '/pc_weld/status',
     }
     decls = [DeclareLaunchArgument(k, default_value=v) for k, v in args.items()]
+    decls.append(DeclareLaunchArgument(
+        'record', default_value='false',
+        description='Record the helmet view during PC-cell welds into the weld folder and weld DB'))
     decls.append(DeclareLaunchArgument(
         'with_powerwave', default_value='false',
         description='Also start powerwave_ros (powerwave_py.launch.py)'))
@@ -42,7 +49,15 @@ def generate_launch_description():
         parameters=[cfg, overrides],
     )
 
-    actions = decls + [node]
+    recorder = Node(
+        package='welding_camera_helmet_ros',
+        executable='weld_recorder_node',
+        name='helmet_weld_recorder',
+        output='screen',
+        condition=IfCondition(LaunchConfiguration('record')),
+    )
+
+    actions = decls + [node, recorder]
     try:
         pw_share = get_package_share_directory('powerwave_ros')
         actions.append(IncludeLaunchDescription(

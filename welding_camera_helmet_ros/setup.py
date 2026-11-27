@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             'helmet_overlay_node = welding_camera_helmet_ros.helmet_overlay_node:main',
+            'weld_recorder_node = welding_camera_helmet_ros.weld_recorder_node:main',
         ],
     },
 )
