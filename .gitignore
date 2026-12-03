@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+object_detection/frames
+datasets/
+YOLOX_outputs/
+*.mp4
