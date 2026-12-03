@@ -29,7 +29,7 @@ HUD_HEIGHT_PX = 50
 def load_model(exp_file, weights, device):
     exp = get_exp(exp_file, None)
     model = exp.get_model()
-    ckpt = torch.load(weights, map_location="cpu")
+    ckpt = torch.load(weights, map_location="cpu", weights_only=False)
     model.load_state_dict(ckpt["model"])
     model.to(device).eval()
     return exp, model
