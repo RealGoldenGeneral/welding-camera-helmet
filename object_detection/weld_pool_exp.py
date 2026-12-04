@@ -19,7 +19,7 @@ class Exp(MyExp):
         super().__init__()
         self.depth = 0.33          # YOLOX-Tiny
         self.width = 0.375
-        self.num_classes = 1       # weld_pool
+        self.num_classes = 2       # weld_pool, arc_splatter
         self.data_dir = "datasets/weld_pool"
         self.train_ann = "instances_train2017.json"
         self.val_ann = "instances_val2017.json"
