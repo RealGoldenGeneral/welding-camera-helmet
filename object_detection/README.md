@@ -38,10 +38,11 @@ The model should output two files. First a csv detailing every annotation that t
 
 
 
-https://github.com/user-attachments/assets/6543c336-1058-4a75-93a3-5361a42fa586
+https://github.com/user-attachments/assets/c1582508-fc82-4363-b393-de7d5ace1f90
 
 
-[Youtube Alternative](https://youtu.be/2Ix2EFYl1T8)
+
+[Youtube Alternative](https://youtu.be/Cghwfww-mmI)
 
 ## References
 ``` bibtex
