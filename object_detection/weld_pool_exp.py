@@ -17,15 +17,18 @@ from yolox.exp import Exp as MyExp
 class Exp(MyExp):
     def __init__(self):
         super().__init__()
-        self.depth = 0.33          # YOLOX-S
-        self.width = 0.50
+        self.depth = 0.33          # YOLOX-Tiny
+        self.width = 0.375
         self.num_classes = 1       # weld_pool
         self.data_dir = "datasets/weld_pool"
         self.train_ann = "instances_train2017.json"
         self.val_ann = "instances_val2017.json"
 
-        self.input_size = (480, 640)   # frame is 640x480 (HUD cropped -> ~430x640)
-        self.test_size = (480, 640)
+        self.input_size = (416, 416)   # frame is 640x480 (HUD cropped -> ~430x640)
+        self.mosaic_scale = (0.5, 1.5)
+        self.random_size = (10, 20)
+        self.test_size = (416, 416)
+        self.enable_mixup = False
         self.max_epoch = 100
         self.test_conf = 0.4
         self.nmsthre = 0.45
