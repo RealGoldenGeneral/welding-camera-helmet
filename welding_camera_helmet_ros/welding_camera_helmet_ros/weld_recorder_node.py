@@ -66,6 +66,8 @@ class WeldRecorder(Node):
         p('api_url', os.environ.get('WELD_API_URL', 'https://weld-lab.fly.dev'))
         p('token_file', os.path.expanduser('~/weld_experiments/.weld_api_token'))
         p('db_wait_s', 900.0)
+        p('out_name', 'helmet_view')               # <weld folder>/<out_name>.mp4, <out_name>_upload.json
+        p('caption', 'Helmet view during the weld: torch camera with live PowerWave voltage / current / WFS overlay')
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         self.pre_s, self.post_s = float(g('pre_s')), float(g('post_s'))
         self.weld_root, self.tmp_dir = str(g('weld_root')), str(g('tmp_dir'))
@@ -127,7 +129,7 @@ class WeldRecorder(Node):
     def _start(self):
         stamp = time.strftime('%Y%m%d_%H%M%S')
         self.rec = {'stamp': stamp, 'unix': time.time(), 'writer': None,
-                    'path': os.path.join(self.tmp_dir, f'helmet_{stamp}_raw.avi'),
+                    'path': os.path.join(self.tmp_dir, f'{self.get_parameter("out_name").value}_{stamp}_raw.avi'),
                     'frames': [], 'n': 0, 't0': None, 't1': None}
         for t, f in self.ring:
             self._write(f, t)
@@ -158,7 +160,7 @@ class WeldRecorder(Node):
         r['writer'].release()
         dur = max(1e-3, r['t1'] - r['t0'])
         fps = (r['n'] - 1) / dur
-        mp4 = os.path.join(self.tmp_dir, f'helmet_{r["stamp"]}.mp4')
+        mp4 = os.path.join(self.tmp_dir, f'{self.get_parameter("out_name").value}_{r["stamp"]}.mp4')
         try:      # H.264 at the measured frame rate so browsers can play it
             _to_h264(r['path'], mp4, fps)       # same route as torch_record.make_mp4
             os.remove(r['path'])
@@ -176,14 +178,14 @@ class WeldRecorder(Node):
             log.warn('no pc_weld folder found for this weld; video stays in '
                      f'{self.tmp_dir}')
             return
-        dst = os.path.join(folder, 'helmet_view.mp4' if mp4.endswith('.mp4')
-                           else 'helmet_view.avi')
+        name = str(self.get_parameter('out_name').value)
+        dst = os.path.join(folder, f'{name}.mp4' if mp4.endswith('.mp4') else f'{name}.avi')
         shutil.copy2(mp4, dst)
         info['file'] = os.path.basename(dst)
         out = {'video': info}
         if self.get_parameter('upload').value:
             out.update(self._upload(folder, dst, info))
-        json.dump(out, open(os.path.join(folder, 'helmet_upload.json'), 'w'), indent=1)
+        json.dump(out, open(os.path.join(folder, f'{name}_upload.json'), 'w'), indent=1)
         log.info(f'helmet video saved to {dst}: {out.get("upload", "not uploaded")}')
 
     def _weld_folder(self, t_start, wait_s=120.0):
@@ -221,9 +223,8 @@ class WeldRecorder(Node):
         try:
             tok = open(self.get_parameter('token_file').value).read().strip()
             url = f'{self.get_parameter("api_url").value}/api/v1/weld_experiments/{ref}/photos'
-            name = f'{os.path.basename(os.path.normpath(folder))}_helmet_view.mp4'
-            cap = (f'Helmet view during the weld: torch camera with live PowerWave '
-                   f'voltage / current / WFS overlay ({info["seconds"]} s, {info["fps"]} fps)')
+            name = f'{os.path.basename(os.path.normpath(folder))}_{self.get_parameter("out_name").value}.mp4'
+            cap = f'{self.get_parameter("caption").value} ({info["seconds"]} s, {info["fps"]} fps)'
             with open(path, 'rb') as fh:
                 r = requests.post(url, timeout=600,
                                   headers={'Authorization': f'Bearer {tok}',

@@ -47,6 +47,9 @@ class WeldData:
     ready: Optional[bool] = None
     fault: Optional[bool] = None
     arc: Optional[bool] = None          # explicit arc flag (pc_weld); None = infer from current
+    width: Reading = field(default_factory=Reading)   # bead width from waam_width_control [mm]
+    target_w: Optional[float] = None    # its target [mm] while the controller is armed
+    width_tol: float = 0.05             # relative tolerance for the colour
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def set(self, name: str, value, now: Optional[float] = None):
@@ -59,6 +62,8 @@ class WeldData:
             elif isinstance(attr, Reading):
                 attr.value = float(value)
                 attr.stamp = now
+            elif name in ('target_w', 'width_tol'):
+                setattr(self, name, float(value))
             else:
                 setattr(self, name, bool(value))
 
@@ -69,7 +74,8 @@ class WeldData:
                 voltage=Reading(self.voltage.value, self.voltage.stamp),
                 wfs=Reading(self.wfs.value, self.wfs.stamp),
                 connected=self.connected, ready=self.ready, fault=self.fault,
-                arc=self.arc)
+                arc=self.arc, width=Reading(self.width.value, self.width.stamp),
+                target_w=self.target_w, width_tol=self.width_tol)
 
 
 def weld_state(d: WeldData, now: float, timeout: float,
@@ -121,9 +127,16 @@ def draw_overlay(frame: np.ndarray, d: WeldData, *, now: Optional[float] = None,
         ('CURRENT', _fmt(d.current, now, timeout, '{:.0f}'), 'A', RED),
         ('WFS', _fmt(d.wfs, now, timeout, wfs_fmt), wfs_units, GREEN),
     ]
+    if d.target_w is not None or d.width.value is not None:   # bead width from the width controller
+        fresh = d.width.fresh(now, timeout)
+        col = GREY
+        if fresh and d.target_w:
+            col = GREEN if abs(d.width.value - d.target_w) <= d.width_tol * d.target_w else AMBER
+        unit = 'mm' + (f' /{d.target_w:.1f}' if d.target_w else '')
+        tiles.append(('WIDTH', f'{d.width.value:.2f}' if fresh else '--', unit, col))
 
     margin = int(20 * sx)
-    tile_w = int(430 * sx)
+    tile_w = int((430 if len(tiles) <= 3 else 365) * sx)
     pad_y = int(14 * sy)
     label_scale = 0.8 * s
     value_scale = 2.0 * s

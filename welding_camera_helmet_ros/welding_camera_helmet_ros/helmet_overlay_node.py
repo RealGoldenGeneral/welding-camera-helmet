@@ -170,6 +170,20 @@ class HelmetOverlayNode(Node):
                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                            reliability=ReliabilityPolicy.RELIABLE))
 
+        # where the width controller measured the bead (image px of both edges): drawn on the pool
+        p('measure_topic', '/waam_width/measure')
+        self._measure, self._measure_t = None, 0.0
+        if str(g('measure_topic')):
+            self.create_subscription(String, g('measure_topic'), self._on_measure, 10)
+        # bead width from waam_width_control (shown as a 4th tile while it is armed / measuring)
+        p('width_topic', '/waam_width/width_mm')
+        p('width_state_topic', '/waam_width/state')
+        if str(g('width_topic')):
+            self.create_subscription(Float32, g('width_topic'), lambda m: self.weld.set('width', m.data), 10)
+            self.create_subscription(String, g('width_state_topic'), self._on_width_state,
+                                     QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                                                reliability=ReliabilityPolicy.RELIABLE))
+
         self.pub_overlay = (self.create_publisher(Image, g('overlay_topic'), 2)
                             if g('publish_overlay') else None)
         self.pub_raw = None
@@ -194,6 +208,51 @@ class HelmetOverlayNode(Node):
         self.get_logger().info(f'weld data from {ns}/feedback/*')
 
     # ---------------------------------------------------------------- input
+    def _on_measure(self, msg: String):
+        try:
+            m = json.loads(msg.data)
+        except ValueError:
+            return
+        with self._lock:
+            self._measure, self._measure_t = m, time.monotonic()
+
+    def _draw_measure(self, frame):
+        """The width controller's measurement on the bead: a line across it between the two edges it found and
+        the width in mm next to it (green within tolerance of the target, amber outside). Only while fresh."""
+        with self._lock:
+            m, age = self._measure, time.monotonic() - self._measure_t
+        if m is None or age > 0.6 or m.get('width_mm') is None:
+            return
+        p1 = np.array(m['p1'], float); p2 = np.array(m['p2'], float)
+        tgt, tol = m.get('target_mm'), m.get('tol') or 0.05
+        w = float(m['width_mm'])
+        col = (0, 220, 0) if (tgt and abs(w - tgt) <= tol * tgt) else (0, 170, 255)
+        s = frame.shape[1] / 640.0
+        th = max(1, int(round(2 * s)))
+        d = p2 - p1
+        n = np.array([-d[1], d[0]]) / (np.linalg.norm(d) + 1e-9) * 7 * s      # end ticks
+        cv2.line(frame, tuple(p1.astype(int)), tuple(p2.astype(int)), col, th, cv2.LINE_AA)
+        for q in (p1, p2):
+            cv2.line(frame, tuple((q - n).astype(int)), tuple((q + n).astype(int)), col, th, cv2.LINE_AA)
+        lab = f'{w:.1f} mm' + (f' / {tgt:.1f}' if tgt else '')
+        u = d / (np.linalg.norm(d) + 1e-9)
+        org = (p2 + u * 10 * s).astype(int)
+        fs = 0.7 * s
+        (tw, tht), _ = cv2.getTextSize(lab, cv2.FONT_HERSHEY_SIMPLEX, fs, th)
+        org[0] = int(np.clip(org[0], 4, frame.shape[1] - tw - 4)); org[1] = int(np.clip(org[1], tht + 4, frame.shape[0] - 4))
+        cv2.putText(frame, lab, tuple(org), cv2.FONT_HERSHEY_SIMPLEX, fs, (0, 0, 0), th + 3, cv2.LINE_AA)
+        cv2.putText(frame, lab, tuple(org), cv2.FONT_HERSHEY_SIMPLEX, fs, col, th, cv2.LINE_AA)
+
+    def _on_width_state(self, msg: String):
+        try:
+            st = json.loads(msg.data)
+        except ValueError:
+            return
+        tgt = st.get('target_now') or st.get('target')        # the current width-profile section's target
+        armed = st.get('mode') in ('armed', 'bead') and tgt
+        with self.weld._lock:
+            self.weld.target_w = float(tgt[0]) if armed else None
+
     def _on_pc_weld(self, msg: String):
         """/pc_weld/status JSON: meters_raw is WC 514/515 in 0.1 A / 0.1 V and
         WD 514 in ipm; it only updates during a weld, so it is used only then
@@ -254,6 +313,9 @@ class HelmetOverlayNode(Node):
             code = {'h': 1, 'v': 0, 'hv': -1, 'vh': -1}.get(self.flip)
             if code is not None:
                 frame = cv2.flip(frame, code)
+        if frame.ndim == 2:
+            frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+        self._draw_measure(frame)
         frame = draw_overlay(frame, self.weld.snapshot(),
                              timeout=self.stale_timeout,
                              arc_threshold_a=self.arc_threshold,

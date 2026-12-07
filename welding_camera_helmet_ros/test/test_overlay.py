@@ -47,3 +47,15 @@ def test_explicit_arc_flag():
     assert weld_state(d, now, 1.5, 15.0)[0] == 'READY'
     d.set('arc', None, now)
     assert d.arc is None
+
+
+def test_width_tile():
+    now = 3.0
+    d = _data(now, 150.0)
+    d.set('target_w', 8.0, now)
+    d.set('width', 8.2, now)
+    img = np.full((480, 640, 3), 255, np.uint8)
+    out = draw_overlay(img, d, now=now)
+    assert out.shape == (480, 640, 3)
+    d.set('width', 9.5, now)
+    draw_overlay(img, d, now=now)
