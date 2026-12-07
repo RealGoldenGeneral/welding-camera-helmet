@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- weld-helmet Pi: DDS only on the cell Ethernet (eth0 192.168.2.164). BCIT Wi-Fi isolates clients and
+     Tailscale carries no multicast, so DDS there would only add noise; the weld camera reaches the Pi
+     over HTTP on Tailscale instead (image_mjpeg_server_node on the PC). Optional, so the display still
+     starts without the cell cable (it then uses the HTTP paths only). -->
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain Id="any">
+    <General>
+      <Interfaces>
+        <NetworkInterface address="192.168.2.164" presence_required="false"/>
+      </Interfaces>
+    </General>
+  </Domain>
+</CycloneDDS>

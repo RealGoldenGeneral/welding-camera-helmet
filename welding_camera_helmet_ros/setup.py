@@ -26,6 +26,8 @@ setup(
         'console_scripts': [
             'helmet_overlay_node = welding_camera_helmet_ros.helmet_overlay_node:main',
             'weld_recorder_node = welding_camera_helmet_ros.weld_recorder_node:main',
+            'helmet_display_node = welding_camera_helmet_ros.helmet_display_node:main',
+            'image_mjpeg_server_node = welding_camera_helmet_ros.image_mjpeg_server_node:main',
         ],
     },
 )

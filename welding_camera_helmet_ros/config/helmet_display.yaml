@@ -1,0 +1,36 @@
+helmet_display:                   # weld-helmet Pi (XREAL glasses on HDMI)
+  ros__parameters:
+    main_topic: /weld/image_raw    # weld camera from weld_vision on the PC (cell Ethernet, DDS)
+    main_topic_timeout_s: 1.0      # older than this -> HTTP fallback below
+    pc_hosts: ['100.69.211.105', '192.168.2.150']     # PC image_mjpeg_server: Tailscale, cell
+    pc_port: 8089
+    weldcam_hosts: ['100.122.244.127', '192.168.2.162']  # weld-cam Pi topcam server: Tailscale, cell
+    weldcam_port: 8088
+    inset_cam: top                 # top | side
+    inset_on: true
+    inset_frac: 0.3                # inset width / screen width
+    inset_corner: tr               # tr | tl | br | bl
+    swap: false                    # true = weld-cam large, weld camera in the inset
+    width: 1280                    # compose size; the window scales it to the screen
+    height: 720
+    display_rate_hz: 30.0
+    fullscreen: true
+    headless: false
+    publish_topic: /helmet/display_image   # composed view at publish_rate_hz ('' = off)
+    publish_rate_hz: 2.0
+    flip: ''                       # weld camera: '', h, v, hv
+    pc_weld_status_topic: /pc_weld/status
+    powerwave_ns: ''               # '' = meters from pc_weld only (see README)
+    stale_timeout_s: 1.5
+    arc_threshold_a: 15.0
+    wfs_units: ipm
+    bar_alpha: 0.65
+
+image_mjpeg_server:               # lab PC
+  ros__parameters:
+    topics: ['/weld/image_raw', '/weld/image_processed']
+    bind: ['tailscale', '192.168.2.150']   # never 0.0.0.0: keeps it off BCIT Wi-Fi
+    port: 8089
+    quality: 80
+    max_fps: 30.0
+    max_width: 1280
